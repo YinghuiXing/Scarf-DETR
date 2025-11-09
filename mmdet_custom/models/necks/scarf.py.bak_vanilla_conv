@@ -1,0 +1,232 @@
+
+
+from typing import List, Tuple, Union
+import torch
+import torch.nn as nn
+from mmcv.cnn import ConvModule
+from mmengine.model import BaseModule
+from torch import Tensor
+from mmdet.registry import MODELS
+from mmdet.utils import OptConfigType, OptMultiConfig
+import numpy as np
+import torch.nn.functional as F
+import torch.utils.checkpoint as checkpoint
+from mmcv.cnn import ConvModule
+
+
+@MODELS.register_module()
+class RGBT_Scarf(BaseModule):
+    """
+    Scarf: Neck module for RGBT Detection
+    """
+    def __init__(
+        self,
+        in_channels: List[int],
+        hidden_dims : List[int],
+        out_channels: int,
+        kernel_size: int = 3,
+        conv_cfg: OptConfigType = None,
+        norm_cfg: OptConfigType = None,
+        act_cfg: OptConfigType = dict(type='ReLU'),
+        bias: Union[bool, str] = 'auto',
+        num_outs: int = None,
+        init_cfg: OptMultiConfig = dict(
+            type='Xavier', layer='Conv2d', distribution='uniform')
+    ) -> None:
+        super().__init__(init_cfg=init_cfg)
+        assert isinstance(in_channels, list)
+        self.extra_convs = None
+        if num_outs is None:
+            num_outs = len(in_channels)
+        self.scarfs = nn.ModuleList()
+        for  i , in_channel in enumerate(in_channels):
+            self.scarfs.append(
+                RGBT_ScarfModule(
+                    in_channel = in_channel,
+                    hidden_dim = hidden_dims[i], 
+                    out_channels = out_channels ,
+                    kernel_size = kernel_size,
+                    conv_cfg=conv_cfg,
+                    norm_cfg=norm_cfg,
+                    act_cfg=act_cfg,
+                    bias=bias))
+
+    def forward(self, inputs: List[Tuple[Tensor]]) -> Tuple[Tensor]:   # 生成和rgb（t）一样大小的二值mask，然后进行相乘 在空间维度上进行拼接
+        """Forward function."""
+        assert len(inputs[0]) == len(self.scarfs)  # 这个断言无论对健全模态还是缺失模态都适用
+        
+        outs = []
+        if len(inputs) == 2 :  # 说明传递过来的是[[rgb的四个阶段特征], [t的四个阶段特征]] 
+            for  i , x in enumerate(zip(inputs[0] , inputs[1])) :
+                outs.append(self.scarfs[i](x))
+        elif len(inputs) == 1  :  # 单模态
+            for i , x in enumerate(inputs[0]) :
+                outs.append(self.scarfs[i]([x]))
+        return tuple(outs)         
+
+
+class RGBT_ScarfModule(BaseModule):
+    def __init__(self , 
+                in_channel , 
+                hidden_dim , 
+                out_channels , 
+                kernel_size , 
+                conv_cfg: OptConfigType = None,
+                norm_cfg: OptConfigType = None,
+                act_cfg: OptConfigType = dict(type='ReLU'),
+                bias: Union[bool, str] = 'auto',
+                init_cfg: OptMultiConfig = dict(
+                    type='Xavier', layer='Conv2d', distribution='uniform')
+    ):
+        super(RGBT_ScarfModule, self).__init__(init_cfg=init_cfg)
+        self.complex_submodule = RGBT_ComplexSubScarfModule(
+                                    in_channel = in_channel , 
+                                    hidden_dim = hidden_dim ,
+                                    kernel_size = kernel_size, 
+                                    conv_cfg=conv_cfg,
+                                    norm_cfg=norm_cfg,
+                                    act_cfg=act_cfg,
+                                    bias=bias)
+        self.simple_submodule = RGBT_SimpleSubScarfModule( 
+                                    in_channel = in_channel , 
+                                    hidden_dim = hidden_dim ,
+                                    kernel_size = kernel_size, 
+                                    conv_cfg=conv_cfg,
+                                    norm_cfg=norm_cfg,
+                                    act_cfg=act_cfg,
+                                    bias=bias)
+        self.output_conv = ConvModule(
+                            2 * hidden_dim,
+                            out_channels,
+                            kernel_size,
+                            padding=(kernel_size - 1) // 2,
+                            conv_cfg=conv_cfg,
+                            norm_cfg=norm_cfg,
+                            act_cfg=act_cfg,
+                            bias=bias)
+
+    def forward(self, x):  # x 应该是一个列表[某个scale的rgb特征，相同scale的t特征] 
+        if len(x) == 2 : 
+            bs = x[0].shape[0]
+            rgb , t = x  # shape of rgb or t is [bs , c , h , w]
+            simple_f = rgb + t 
+            complex_f = torch.cat([rgb,t] , dim=0) 
+            simple_f = self.simple_submodule(simple_f) 
+            complex_f = self.complex_submodule(complex_f) 
+            complex_f = complex_f[:bs] + complex_f[bs:] 
+            output = torch.cat([simple_f , complex_f] , dim = 1) # c dim 
+            output = F.relu(self.output_conv(output))
+            return output
+        elif len(x) == 1 :
+            x = x[0] 
+            simple_f = self.simple_submodule(x) * 0.1 
+            complex_f = self.complex_submodule(x) 
+            output = torch.cat([simple_f , complex_f] , dim= 1) 
+            output = F.relu(self.output_conv(output))
+            return output  
+        else :
+            raise ValueError("x should be [feature of rgb , feature of t] or [feature of rgb or t]")
+            
+
+class RGBT_ComplexSubScarfModule(BaseModule):
+    
+    def __init__(self, 
+                in_channel: int,
+                hidden_dim:int , 
+                kernel_size: int = 3,
+                conv_cfg: OptConfigType = None,
+                norm_cfg: OptConfigType = None,
+                act_cfg: OptConfigType = dict(type='ReLU'),
+                bias: Union[bool, str] = 'auto',
+                init_cfg: OptMultiConfig = dict(
+                    type='Xavier', layer='Conv2d', distribution='uniform')) :
+        super(RGBT_ComplexSubScarfModule, self).__init__(init_cfg=init_cfg)
+        
+        # 卷积层，确保输入和输出的形状一致
+        self.conv1 = ConvModule(
+                        in_channel,
+                        hidden_dim,
+                        kernel_size,
+                        padding=(kernel_size - 1) // 2,
+                        conv_cfg=conv_cfg,
+                        norm_cfg=norm_cfg,
+                        act_cfg=act_cfg,
+                        bias=bias)
+        self.conv2 = ConvModule(
+                        in_channel,
+                        hidden_dim,
+                        kernel_size,
+                        padding=(kernel_size - 1) // 2,
+                        conv_cfg=conv_cfg,
+                        norm_cfg=norm_cfg,
+                        act_cfg=act_cfg,
+                        bias=bias)
+        
+        # Transformer Encoder Layer
+        # encoder_layer = nn.TransformerEncoderLayer(d_model=hidden_dim, nhead=num_heads)
+        # self.transformer_encoder = nn.TransformerEncoder(encoder_layer, num_layers=num_layers)
+        
+        # 输出卷积层（可选）
+        # self.output_conv = nn.Conv2d(hidden_dim, out_channels, kernel_size=3, stride=1, padding=1) if hidden_dim != out_channels else None
+        
+    def forward(self, x):
+        # 第一个卷积层
+        x = F.relu(self.conv1(x)) + x 
+        
+        # 第二个卷积层
+        x = F.relu(self.conv2(x)) + x 
+        
+        # 将卷积输出展平以适应 Transformer
+        # batch_size, hidden_dim, h, w = x.shape
+        # x = x.view(batch_size, hidden_dim, -1)  # [batch_size, hidden_dim, h * w]
+        # x = x.permute(2, 0, 1)  # [h * w, batch_size, hidden_dim]
+        
+        # # 使用梯度检查点包装 Transformer Encoder 层
+        # # x = checkpoint.checkpoint(self.transformer_encoder, x)  # recommend
+        # x = self.transformer_encoder(x)
+        
+        # # 恢复原来的维度
+        # x = x.permute(1, 2, 0)  # [batch_size, hidden_dim, h * w]
+        # x = x.view(batch_size, hidden_dim, h, w)
+        # # 输出卷积层（如果需要）
+        # if self.output_conv:
+        #     x = F.relu(self.output_conv(x))
+        
+        return x
+
+class RGBT_SimpleSubScarfModule(BaseModule):
+    
+    def __init__(self, 
+                in_channel: int,
+                hidden_dim: int,
+                kernel_size: int = 3,
+                conv_cfg: OptConfigType = None,
+                norm_cfg: OptConfigType = None,
+                act_cfg: OptConfigType = dict(type='ReLU'),
+                bias: Union[bool, str] = 'auto',
+                init_cfg: OptMultiConfig = dict(
+                    type='Xavier', layer='Conv2d', distribution='uniform')) :
+        super(RGBT_SimpleSubScarfModule, self).__init__(init_cfg=init_cfg)
+        
+        self.conv = ConvModule(
+                        in_channel,
+                        hidden_dim,
+                        kernel_size,
+                        padding=(kernel_size - 1) // 2,
+                        conv_cfg=conv_cfg,
+                        norm_cfg=norm_cfg,
+                        act_cfg=act_cfg,
+                        bias=bias)
+    
+        # 输出卷积层（可选）
+        # self.output_conv = nn.Conv2d(hidden_dim, out_channels, kernel_size=3, stride=1, padding=1) if hidden_dim != out_channels else None
+        
+    def forward(self, x):
+        # 卷积层
+        x = F.relu(self.conv(x)) + x
+    
+        # # 输出卷积层（如果需要）
+        # if self.output_conv:
+        #     x = F.relu(self.output_conv(x))
+
+        return x 
