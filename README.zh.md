@@ -93,8 +93,8 @@ Scarf-DETR/
 下载链接中的数据已经按照上述的结构配置好了，可以直接使用~
 * **FLIR :** [点我下载](https://drive.google.com/file/d/1WjhxYZdiF_XyjfCg-vqw-yZRWjUp7TLq/view?usp=sharing)
 * **FLIR-aligned :** [点我下载](https://drive.google.com/file/d/1621eVro8fDwsh3kaAGNN3yJHwDHHGKeB/view?usp=sharing)
-* **M$^3$FD:** [下载链接]
-* **LLVIP:** [下载链接]
+* **M$^3$FD:** [点我下载](https://drive.google.com/file/d/15HfLGuU2PH8aG89qT-7_6CEMQt9T1dt8/view?usp=sharing)
+* **LLVIP:** [点我下载](https://drive.google.com/file/d/12BYV85FtDhSFhv2AASRuv-_scVCetLAj/view?usp=sharing)
 
 > 注意：项目中`m3fd_random`即为DAMS-DETR切分方法。此为本项目早期命名失误，后续没有修改。
 

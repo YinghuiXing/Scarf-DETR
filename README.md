@@ -93,8 +93,8 @@ Scarf-DETR/
 The data in the download links has been configured according to the above structure and can be used directly~
 * **FLIR :** [Download here](https://drive.google.com/file/d/1WjhxYZdiF_XyjfCg-vqw-yZRWjUp7TLq/view?usp=sharing)
 * **FLIR-aligned :** [Download here](https://drive.google.com/file/d/1621eVro8fDwsh3kaAGNN3yJHwDHHGKeB/view?usp=sharing)
-* **M$^3$FD:** [Download link]
-* **LLVIP:** [Download link]
+* **M$^3$FD:** [Download here](https://drive.google.com/file/d/15HfLGuU2PH8aG89qT-7_6CEMQt9T1dt8/view?usp=sharing)
+* **LLVIP:** [Download here](https://drive.google.com/file/d/12BYV85FtDhSFhv2AASRuv-_scVCetLAj/view?usp=sharing)
 
 > Note: `m3fd_random` in the project is the DAMS-DETR segmentation method. This was an early naming mistake in the project and was not modified later.
 
